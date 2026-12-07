@@ -25,18 +25,22 @@ class OrderModel extends OrderEntity {
     required super.id,
     super.storeName,
     required super.total,
+    super.discountAmount = 0,
     required super.tax,
     required super.grandTotal,
     required super.status,
     super.paymentStatus = 'success',
     required super.createdAt,
     required super.items,
+    super.exitQr,
+    super.exitedAt,
   });
 
   factory OrderModel.fromJson(Map<String, dynamic> json) => OrderModel(
         id: json['id'] as String,
         storeName: json['storeName'] as String?,
         total: (json['total'] as num).toDouble(),
+        discountAmount: (json['discountAmount'] as num?)?.toDouble() ?? 0,
         tax: (json['tax'] as num).toDouble(),
         grandTotal: (json['grandTotal'] as num).toDouble(),
         status: json['status'] as String,
@@ -45,5 +49,7 @@ class OrderModel extends OrderEntity {
         items: (json['items'] as List<dynamic>)
             .map((i) => OrderItemModel.fromJson(i))
             .toList(),
+        exitQr: json['exitQr'] as String?,
+        exitedAt: json['exitedAt'] as String?,
       );
 }

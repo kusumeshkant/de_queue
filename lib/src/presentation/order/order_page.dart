@@ -4,10 +4,13 @@ import 'package:dq_app/src/l10n/translation_keys.dart';
 import 'package:dq_app/src/presentation/order/order_controller.dart';
 import 'package:dq_app/src/presentation/order/order_detail_page.dart';
 import 'package:dq_app/src/theme/theme_controller.dart';
+import 'package:dq_app/src/utils/responsive/responsive.dart';
 import 'package:dq_app/widgets/app_glass_card.dart';
 import 'package:dq_app/widgets/themed_background.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:dq_app/src/utils/money.dart';
+import 'package:dq_app/src/presentation/order/widgets/exit_pass.dart';
 
 class OrderPage extends StatelessWidget {
   const OrderPage({super.key});
@@ -47,7 +50,7 @@ class OrderPage extends StatelessWidget {
             onRefresh: c.loadOrders,
             color: tc.primary,
             child: ListView.builder(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.fromLTRB(context.pagePadding, 16, context.pagePadding, 16),
               itemCount: c.orders.length,
               itemBuilder: (context, index) =>
                   _OrderCard(order: c.orders[index]),
@@ -111,7 +114,7 @@ class _OrderCard extends StatelessWidget {
                   const SizedBox(height: 6),
                   Row(
                     children: [
-                      _StatusBadge(status: order.status),
+                      ExitStatusBadge(order: order),
                       const SizedBox(width: 6),
                       _PaymentBadge(paymentStatus: order.paymentStatus),
                     ],
@@ -125,7 +128,7 @@ class _OrderCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  '₹${order.grandTotal.toStringAsFixed(0)}',
+                  formatRupees(order.grandTotal),
                   style: TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 16,
@@ -175,12 +178,3 @@ class _PaymentBadge extends StatelessWidget {
   }
 }
 
-class _StatusBadge extends StatelessWidget {
-  final String status;
-  const _StatusBadge({required this.status});
-
-  @override
-  Widget build(BuildContext context) {
-    return DsStatusBadge(status: status);
-  }
-}

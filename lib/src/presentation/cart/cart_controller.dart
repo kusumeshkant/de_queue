@@ -1,31 +1,37 @@
 import 'package:dq_app/src/data/datasources/remote/order_remote_ds.dart';
+import 'package:dq_app/src/data/datasources/remote/profile_remote_ds.dart';
 import 'package:dq_app/src/domain/entity/cart_item_entity.dart';
 import 'package:dq_app/src/domain/entity/order_entity.dart';
 import 'package:dq_app/design_system/design_system.dart';
 import 'package:dq_app/src/domain/usecase/create_order_usecase.dart';
 import 'package:dq_app/src/domain/usecase/create_razorpay_order_usecase.dart';
 import 'package:dq_app/src/domain/usecase/validate_cart_stock_usecase.dart';
+import 'package:dq_app/src/constants/app_config.dart';
 import 'package:dq_app/src/presentation/dashBoard/dashboard_view_model.dart';
-import 'package:dq_app/src/service_core/payment/razorpay_service.dart';
+import 'package:dq_app/src/service_core/payment/checkout_contact.dart';
+import 'package:dq_app/src/service_core/payment/payment_gateway.dart';
 import 'package:dq_app/src/utils/services/local_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
-import 'package:razorpay_flutter/razorpay_flutter.dart';
+import 'package:dq_app/src/utils/money.dart';
 
 class CartController extends GetxController {
   final CreateRazorpayOrderUseCase createRazorpayOrderUseCase;
   final CreateOrderUseCase createOrderUseCase;
   final ValidateCartStockUseCase validateCartStockUseCase;
-  final RazorpayService razorpayService;
+  final PaymentGateway paymentGateway;
   final OrderRemoteDataSource _orderDs;
+  final ProfileLoader _profileLoader;
 
   CartController({
     required this.createRazorpayOrderUseCase,
     required this.createOrderUseCase,
     required this.validateCartStockUseCase,
-    required this.razorpayService,
+    required this.paymentGateway,
     OrderRemoteDataSource? orderDs,
-  }) : _orderDs = orderDs ?? OrderRemoteDataSource();
+    ProfileLoader? profileLoader,
+  })  : _orderDs = orderDs ?? OrderRemoteDataSource(),
+        _profileLoader = profileLoader ?? ProfileRemoteDataSource().getProfile;
 
   final RxList<CartItemEntity> items = <CartItemEntity>[].obs;
   final RxBool isCheckingOut = false.obs;
@@ -38,44 +44,32 @@ class CartController extends GetxController {
   final discountResult      = Rx<Map<String, dynamic>?>(null);
   String? _appliedCode;
 
-  /// The grand total after discount (falls back to grandTotal if no discount applied).
-  double get effectiveGrandTotal {
-    final result = discountResult.value;
-    if (result == null) return grandTotal;
-    return (result['finalAmount'] as num).toDouble();
-  }
+  /// Grand total after any staff discount — what Razorpay will charge.
+  double get effectiveGrandTotal => totals.grandTotal;
 
-  double get discountAmount {
-    final result = discountResult.value;
-    if (result == null) return 0;
-    return (result['discountAmount'] as num).toDouble();
-  }
+  double get discountAmount => totals.discount;
 
   String? get appliedDiscountCode => discountResult.value != null ? _appliedCode : null;
 
   void Function(OrderEntity order)? _onSuccess;
   void Function(String message)? _onError;
 
-  double get subtotal =>
-      items.fold(0, (sum, item) => sum + item.price * item.quantity);
-  double get tax => subtotal * 0.18;
-  double get grandTotal => subtotal + tax;
-  int get totalItemCount => items.fold(0, (sum, item) => sum + item.quantity);
+  /// Totals exactly as the server computes the order (whole paise; discount on
+  /// the subtotal, then 18% GST on the discounted subtotal).
+  CartTotals get totals => CartTotals.compute(
+        items.map((i) => (i.price, i.quantity)),
+        discountPercent: discountResult.value?['discountPercent'] as num?,
+      );
 
-  @override
-  void onInit() {
-    super.onInit();
-    razorpayService.registerCallbacks(
-      onSuccess: _handlePaymentSuccess,
-      onError: _handlePaymentError,
-      onExternalWallet: _handleExternalWallet,
-    );
-  }
+  double get subtotal => totals.subtotal;
+  double get tax => totals.tax;
+  double get grandTotal => totals.grandTotal;
+  int get totalItemCount => items.fold(0, (sum, item) => sum + item.quantity);
 
   @override
   void onClose() {
     discountCodeCtrl.dispose();
-    razorpayService.dispose();
+    paymentGateway.dispose();
     super.onClose();
   }
 
@@ -88,6 +82,7 @@ class CartController extends GetxController {
         return false; // rejected — stock limit reached
       }
       item.quantity++;
+      if (newItem.isManualEntry) item.entryMethod = CartEntryMethod.manual;
       items.refresh();
     } else {
       items.add(newItem);
@@ -105,6 +100,8 @@ class CartController extends GetxController {
       final toAdd = qty.clamp(0, canAdd);
       if (toAdd == 0) return 0;
       item.quantity += toAdd;
+      // Sticky: once any unit of a line was typed in, the line stays manual.
+      if (newItem.isManualEntry) item.entryMethod = CartEntryMethod.manual;
       items.refresh();
       return toAdd;
     } else {
@@ -119,6 +116,7 @@ class CartController extends GetxController {
         price: newItem.price,
         stock: newItem.stock,
         quantity: effectiveQty,
+        entryMethod: newItem.entryMethod,
       ));
       return effectiveQty;
     }
@@ -203,14 +201,14 @@ class CartController extends GetxController {
       final result = await _orderDs.validateDiscountCode(
         code: code,
         storeId: storeId,
-        subtotal: grandTotal,
+        subtotal: subtotal,
       );
       _appliedCode = code;
       discountResult.value = result;
       Get.snackbar(
         'Discount Applied!',
         '${(result['discountPercent'] as num).toStringAsFixed(0)}% off — '
-            'saving ₹${(result['discountAmount'] as num).toStringAsFixed(0)}',
+            'saving ${formatRupees(discountAmount)}',
         backgroundColor: AppColors.success,
         colorText: Colors.white,
         snackPosition: SnackPosition.BOTTOM,
@@ -237,6 +235,10 @@ class CartController extends GetxController {
     required void Function(OrderEntity order) onSuccess,
     required void Function(String message) onError,
   }) async {
+    // Duplicate-submit guard: a second tap while a checkout is in flight
+    // must not create a second Razorpay order or open a second sheet.
+    if (isCheckingOut.value) return;
+
     // Reset previous failure state on new attempt
     hasPaymentFailed.value = false;
     failureMessage.value = '';
@@ -256,6 +258,9 @@ class CartController extends GetxController {
     _onError = onError;
 
     isCheckingOut.value = true;
+    // Fetched alongside the stock check and Razorpay order, so pre-filling the
+    // customer's phone/email adds no wait. Missing or failed → empty prefill.
+    final contactFuture = loadCheckoutContact(_profileLoader);
     try {
       // Validate stock before opening payment sheet
       final outOfStock = await validateCartStockUseCase.execute(
@@ -275,9 +280,25 @@ class CartController extends GetxController {
         discountCode: appliedDiscountCode,
       );
 
-      razorpayService.openPaymentSheet(
-        razorpayOrderId: razorpayOrder.id,
-        amountInPaise: razorpayOrder.amount,
+      final contact = await contactFuture;
+
+      // Open checkout with the key the server created the order with, so the
+      // client and server keys can never disagree. AppConfig is only a
+      // fallback for a backend that predates keyId.
+      await paymentGateway.open(
+        PaymentRequest(
+          orderId: razorpayOrder.id,
+          amountInPaise: razorpayOrder.amount,
+          keyId: razorpayOrder.keyId ?? AppConfig.razorpayKeyId,
+          currency: razorpayOrder.currency,
+          contact: contact.contact,
+          email: contact.email,
+        ),
+        PaymentCallbacks(
+          onSuccess: _handlePaymentSuccess,
+          onFailure: _handlePaymentFailure,
+          onCancelled: _handlePaymentCancelled,
+        ),
       );
     } catch (e) {
       isCheckingOut.value = false;
@@ -285,24 +306,20 @@ class CartController extends GetxController {
     }
   }
 
-  void _handlePaymentSuccess(PaymentSuccessResponse response) async {
+  void _handlePaymentSuccess(PaymentSuccess payment) async {
     try {
-      final dashboard = Get.find<DashboardController>();
-
+      // Only the three Razorpay values are sent. The server builds the order —
+      // store, items, totals, discount — from its own record of what was paid for.
       final order = await createOrderUseCase.execute(
-        storeId: dashboard.selectedStoreId.value,
-        items: List.from(items),
-        total: subtotal,
-        tax: tax,
-        grandTotal: effectiveGrandTotal,
-        razorpayOrderId: response.orderId ?? '',
-        razorpayPaymentId: response.paymentId ?? '',
-        razorpaySignature: response.signature ?? '',
-        discountCode: appliedDiscountCode,
+        razorpayOrderId: payment.orderId,
+        razorpayPaymentId: payment.paymentId,
+        razorpaySignature: payment.signature,
       );
 
-      clearCart();
+      // Persist the order BEFORE clearing cart — if the app is killed between
+      // these two operations, the user retains the order reference rather than losing both.
       await LocalStorage.savePendingOrder(order);
+      clearCart();
       if (Get.isRegistered<DashboardController>()) {
         Get.find<DashboardController>().setActiveOrder(order);
       }
@@ -314,16 +331,16 @@ class CartController extends GetxController {
     }
   }
 
-  void _handlePaymentError(PaymentFailureResponse response) {
+  void _handlePaymentFailure(PaymentFailure failure) {
     isCheckingOut.value = false;
-    final msg = response.message ?? 'Payment failed. Please try again.';
     hasPaymentFailed.value = true;
-    failureMessage.value = msg;
-    _onError?.call(msg);
+    failureMessage.value = failure.message;
+    _onError?.call(failure.message);
   }
 
-  void _handleExternalWallet(ExternalWalletResponse response) {
-    isCheckingOut.value = false;
-    _onError?.call('External wallet payment is not supported. Please use a card or UPI.');
+  // Closing the sheet behaves as it always has on mobile (razorpay_flutter
+  // reported it as a payment error): the cart stays, the retry sheet shows.
+  void _handlePaymentCancelled() {
+    _handlePaymentFailure(const PaymentFailure(code: 'CANCELLED', message: 'Payment cancelled.'));
   }
 }

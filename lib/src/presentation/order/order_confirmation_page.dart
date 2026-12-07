@@ -3,13 +3,14 @@ import 'package:dq_app/src/domain/entity/order_entity.dart';
 import 'package:dq_app/src/l10n/translation_keys.dart';
 import 'package:dq_app/src/presentation/dashBoard/navigation_controller.dart';
 import 'package:dq_app/src/theme/theme_controller.dart';
+import 'package:dq_app/src/utils/responsive/responsive.dart';
 import 'package:dq_app/src/utils/services/local_storage.dart';
 import 'package:dq_app/widgets/app_glass_card.dart';
 import 'package:dq_app/widgets/themed_background.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+import 'package:dq_app/src/utils/money.dart';
+import 'package:dq_app/src/presentation/order/widgets/exit_pass.dart';
 
 class OrderConfirmationPage extends StatelessWidget {
   final OrderEntity order;
@@ -35,9 +36,12 @@ class OrderConfirmationPage extends StatelessWidget {
         ),
         body: SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-            child: Column(
-              children: [
+            padding: EdgeInsets.fromLTRB(context.pagePadding, 8, context.pagePadding, 16),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: context.maxContentWidth),
+                child: Column(
+                  children: [
                 // Success icon + heading
                 const SizedBox(height: 8),
                 Container(
@@ -68,82 +72,8 @@ class OrderConfirmationPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 24),
 
-                // QR Code card
-                AppGlassCard(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    children: [
-                      // QR code
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: QrImageView(
-                          data: order.id,
-                          version: QrVersions.auto,
-                          size: 200,
-                          backgroundColor: Colors.white,
-                          eyeStyle: const QrEyeStyle(
-                            eyeShape: QrEyeShape.square,
-                            color: Colors.black,
-                          ),
-                          dataModuleStyle: const QrDataModuleStyle(
-                            dataModuleShape: QrDataModuleShape.square,
-                            color: Colors.black,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-
-                      // Order ID row
-                      Text(
-                        AppKeys.orderIdLabel.tr,
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: tc.textSecondary,
-                            letterSpacing: 0.5),
-                      ),
-                      const SizedBox(height: 6),
-                      GestureDetector(
-                        onTap: () {
-                          Clipboard.setData(ClipboardData(text: order.id));
-                          Get.snackbar(
-                            '',
-                            'Order ID copied',
-                            titleText: const SizedBox.shrink(),
-                            messageText: Text(
-                              AppKeys.orderIdCopied.tr,
-                              style: const TextStyle(color: Colors.white),
-                            ),
-                            backgroundColor: Colors.black87,
-                            snackPosition: SnackPosition.BOTTOM,
-                            duration: const Duration(seconds: 2),
-                          );
-                        },
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              order.id,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: tc.primary,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Icon(Icons.copy_rounded,
-                                size: 14, color: tc.primary),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                // Exit pass: QR + typeable code while paid, exit confirmation once exited
+                ExitPassCard(order: order, qrSize: context.responsive(200.0, tablet: 220.0, desktop: 240.0)),
 
                 const SizedBox(height: 16),
 
@@ -165,7 +95,7 @@ class OrderConfirmationPage extends StatelessWidget {
                               color: tc.textPrimary,
                             ),
                           ),
-                          DsStatusBadge(status: order.status),
+                          ExitStatusBadge(order: order),
                         ],
                       ),
                       const SizedBox(height: 4),
@@ -188,7 +118,7 @@ class OrderConfirmationPage extends StatelessWidget {
                                           color: tc.textPrimary)),
                                 ),
                                 Text(
-                                  '${item.quantity} × ₹${item.price.toStringAsFixed(0)}',
+                                  '${item.quantity} × ${formatRupees(item.price)}',
                                   style: TextStyle(
                                       fontSize: 13, color: tc.textSecondary),
                                 ),
@@ -200,26 +130,26 @@ class OrderConfirmationPage extends StatelessWidget {
 
                       // Totals
                       _summaryRow(tc, AppKeys.orderSubtotal.tr,
-                          '₹${order.total.toStringAsFixed(0)}'),
+                          formatRupees(order.subtotalBeforeDiscount)),
                       const SizedBox(height: 4),
                       _summaryRow(
-                          tc, AppKeys.tax.tr, '₹${order.tax.toStringAsFixed(0)}'),
+                          tc, AppKeys.tax.tr, formatRupees(order.tax)),
                       // Discount row — shown only when a code was applied
                       Builder(builder: (_) {
-                        final saved = (order.total + order.tax) - order.grandTotal;
-                        if (saved < 0.5) return const SizedBox.shrink();
+                        final saved = order.discountAmount;
+                        if (saved <= 0) return const SizedBox.shrink();
                         return Column(children: [
                           const SizedBox(height: 4),
                           _summaryRow(
                             tc, 'Discount applied',
-                            '−₹${saved.toStringAsFixed(0)}',
+                            '−${formatRupees(saved)}',
                             valueColor: AppColors.success,
                           ),
                         ]);
                       }),
                       const SizedBox(height: 6),
                       _summaryRow(
-                          tc, AppKeys.total.tr, '₹${order.grandTotal.toStringAsFixed(0)}',
+                          tc, AppKeys.total.tr, formatRupees(order.grandTotal),
                           bold: true),
                     ],
                   ),
@@ -252,6 +182,8 @@ class OrderConfirmationPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 16),
               ],
+            ),
+              ),
             ),
           ),
         ),

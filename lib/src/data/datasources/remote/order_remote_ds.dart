@@ -3,7 +3,29 @@ import 'package:dq_app/src/domain/entity/cart_item_entity.dart';
 import 'package:dq_app/src/domain/entity/order_entity.dart';
 import 'package:dq_app/src/service_core/networks/graphql_service.dart';
 
+class OrderNotFoundException implements Exception {
+  final String orderId;
+  const OrderNotFoundException(this.orderId);
+  @override
+  String toString() => 'Order not found';
+}
+
 class OrderRemoteDataSource {
+  /// Cart lines as createRazorpayOrder's OrderItemInput. The server prices
+  /// every line from its own catalogue; entryMethod only tells exit staff
+  /// which lines were typed in, so they check those tags closely.
+  static List<Map<String, dynamic>> checkoutItemsInput(List<CartItemEntity> items) => items
+      .map((i) => {
+            'barcode': i.barcode,
+            'name': i.name,
+            'price': i.price,
+            'quantity': i.quantity,
+            'mrp': i.mrp,
+            if (i.subtitle.isNotEmpty) 'description': i.subtitle,
+            'entryMethod': i.isManualEntry ? 'MANUAL' : 'SCAN',
+          })
+      .toList();
+
   Future<RazorpayOrderEntity> createRazorpayOrder({
     required String storeId,
     required List<CartItemEntity> items,
@@ -19,6 +41,7 @@ class OrderRemoteDataSource {
           id
           amount
           currency
+          keyId
         }
       }
     ''';
@@ -27,16 +50,7 @@ class OrderRemoteDataSource {
       mutation: mutation,
       variables: {
         'storeId': storeId,
-        'items': items
-            .map((i) => {
-                  'barcode': i.barcode,
-                  'name': i.name,
-                  'price': i.price,
-                  'quantity': i.quantity,
-                  'mrp': i.mrp,
-                  if (i.subtitle.isNotEmpty) 'description': i.subtitle,
-                })
-            .toList(),
+        'items': checkoutItemsInput(items),
         if (discountCode != null) 'discountCode': discountCode,
       },
     );
@@ -48,52 +62,41 @@ class OrderRemoteDataSource {
       id: data['id'] as String,
       amount: data['amount'] as int,
       currency: data['currency'] as String,
+      keyId: data['keyId'] as String?,
     );
   }
 
+  /// Sends ONLY the three Razorpay values. The server builds the order —
+  /// store, items, totals, discount — from its own record of what was paid
+  /// for (backend A3), so nothing the client computes is trusted or sent.
   Future<OrderModel> createOrder({
-    required String storeId,
-    required List<CartItemEntity> items,
-    required double total,
-    required double tax,
-    required double grandTotal,
     required String razorpayOrderId,
     required String razorpayPaymentId,
     required String razorpaySignature,
-    String? discountCode,
   }) async {
     const mutation = '''
       mutation CreateOrder(
-        \$storeId: ID!
-        \$items: [OrderItemInput!]!
-        \$total: Float!
-        \$tax: Float!
-        \$grandTotal: Float!
         \$razorpayOrderId: String!
         \$razorpayPaymentId: String!
         \$razorpaySignature: String!
-        \$discountCode: String
       ) {
         createOrder(
-          storeId: \$storeId
-          items: \$items
-          total: \$total
-          tax: \$tax
-          grandTotal: \$grandTotal
           razorpayOrderId: \$razorpayOrderId
           razorpayPaymentId: \$razorpayPaymentId
           razorpaySignature: \$razorpaySignature
-          discountCode: \$discountCode
         ) {
           id
           status
           paymentStatus
           total
+          discountAmount
           tax
           grandTotal
           createdAt
           items { barcode name mrp price quantity sku description }
           storeName
+          exitQr
+          exitedAt
         }
       }
     ''';
@@ -101,25 +104,9 @@ class OrderRemoteDataSource {
     final result = await GraphQLService.performMutation(
       mutation: mutation,
       variables: {
-        'storeId': storeId,
-        'items': items
-            .map((i) => {
-                  'barcode': i.barcode,
-                  'name': i.name,
-                  'mrp': i.mrp,
-                  'price': i.price,
-                  'quantity': i.quantity,
-                  'sku': i.sku,
-                  'description': i.subtitle,
-                })
-            .toList(),
-        'total': total,
-        'tax': tax,
-        'grandTotal': grandTotal,
         'razorpayOrderId': razorpayOrderId,
         'razorpayPaymentId': razorpayPaymentId,
         'razorpaySignature': razorpaySignature,
-        if (discountCode != null) 'discountCode': discountCode,
       },
     );
 
@@ -181,16 +168,19 @@ class OrderRemoteDataSource {
   Future<OrderModel> getOrderById(String orderId) async {
     const query = '''
       query GetOrderById(\$id: ID!) {
-        orderById(id: \$id) {
+        order(id: \$id) {
           id
           storeName
           total
+          discountAmount
           tax
           grandTotal
           status
           paymentStatus
           createdAt
           items { barcode name mrp price quantity sku description }
+          exitQr
+          exitedAt
         }
       }
     ''';
@@ -199,8 +189,10 @@ class OrderRemoteDataSource {
       query: query,
       variables: {'id': orderId},
     );
-    final data = result.data?['orderById'];
-    if (data == null) throw Exception('Order not found');
+    final data = result.data?['order'];
+    // The server answers null for an order this account does not own or that
+    // no longer exists — not a network problem, so callers can drop it.
+    if (data == null) throw OrderNotFoundException(orderId);
     return OrderModel.fromJson(data);
   }
 
@@ -211,6 +203,7 @@ class OrderRemoteDataSource {
           id
           storeName
           total
+          discountAmount
           tax
           grandTotal
           status
@@ -224,6 +217,8 @@ class OrderRemoteDataSource {
             sku
             description
           }
+          exitQr
+          exitedAt
         }
       }
     ''';

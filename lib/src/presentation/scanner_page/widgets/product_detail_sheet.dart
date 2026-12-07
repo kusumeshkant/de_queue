@@ -1,8 +1,10 @@
 import 'package:dq_app/design_system/design_system.dart';
+import 'package:dq_app/src/domain/entity/cart_item_entity.dart';
 import 'package:dq_app/src/domain/entity/product_entity.dart';
 import 'package:dq_app/src/presentation/scanner_page/product_detail_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:dq_app/src/utils/money.dart';
 
 const _kGreen = Color(0xFF00E676);
 const _kTag = 'product_detail';
@@ -10,7 +12,15 @@ const _kTag = 'product_detail';
 class ProductDetailSheet extends StatefulWidget {
   final ProductEntity product;
 
-  const ProductDetailSheet({super.key, required this.product});
+  /// How the barcode was obtained. Manual entries get a check-the-item note
+  /// and are recorded on the cart line.
+  final CartEntryMethod entryMethod;
+
+  const ProductDetailSheet({
+    super.key,
+    required this.product,
+    this.entryMethod = CartEntryMethod.scan,
+  });
 
   @override
   State<ProductDetailSheet> createState() => _ProductDetailSheetState();
@@ -39,8 +49,18 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
   int get _discountPct =>
       (((product.mrp! - product.price) / product.mrp!) * 100).round();
 
+  bool get _isManual => widget.entryMethod == CartEntryMethod.manual;
+
+  String? get _variantLine {
+    final parts = [
+      if (product.color != null) 'Colour: ${product.color}',
+      if (product.size != null) 'Size: ${product.size}',
+    ];
+    return parts.isEmpty ? null : parts.join('  ·  ');
+  }
+
   Future<void> _handleAddToCart() async {
-    final added = await _c.addToCart(product);
+    final added = await _c.addToCart(product, entryMethod: widget.entryMethod);
     if (!mounted) return;
 
     if (added > 0) {
@@ -67,7 +87,7 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
           ],
         ),
         messageText: Text(
-          '$added× · ₹${(product.price * added).toStringAsFixed(0)}',
+          '$added× · ${formatRupees((product.price * added))}',
           style: TextStyle(
             color: Colors.white.withValues(alpha: 0.65),
             fontSize: 12,
@@ -99,7 +119,7 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
     final mq = MediaQuery.of(context);
 
     return Container(
-      constraints: BoxConstraints(maxHeight: mq.size.height * 0.88),
+      constraints: BoxConstraints(maxHeight: mq.size.height * 0.92),
       decoration: BoxDecoration(
         color: AppColors.scannerSheetSurface,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
@@ -128,7 +148,12 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   // Product image
-                  _ProductImage(imageUrl: product.imageUrl),
+                  // Shorter image on short screens so name, price and the manual-entry
+                  // note stay above the pinned buttons without scrolling.
+                  _ProductImage(
+                    imageUrl: product.imageUrl,
+                    height: (mq.size.height * 0.2).clamp(72.0, 180.0),
+                  ),
                   const SizedBox(height: 20),
 
                   // Name row + stock badge
@@ -151,6 +176,43 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
                     ],
                   ),
 
+                  // Colour / size, when the catalogue has them
+                  if (_variantLine != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _variantLine!,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.70),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+
+                  // Typed-in barcode: ask the customer to check the item
+                  if (_isManual) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppColors.warningSubtle,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppColors.warningBorder),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.keyboard_rounded, size: 16, color: AppColors.warning),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Entered by barcode ${product.barcode} — check this matches the item in your hand.',
+                              style: const TextStyle(color: AppColors.warning, fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
                   const SizedBox(height: 12),
 
                   // Price row
@@ -159,7 +221,7 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
                     textBaseline: TextBaseline.alphabetic,
                     children: [
                       Text(
-                        '₹${product.price.toStringAsFixed(0)}',
+                        formatRupees(product.price),
                         style: const TextStyle(
                           color: _kGreen,
                           fontSize: 28,
@@ -169,7 +231,7 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
                       if (_hasMrpDiscount) ...[
                         const SizedBox(width: 10),
                         Text(
-                          '₹${product.mrp!.toStringAsFixed(0)}',
+                          formatRupees(product.mrp!),
                           style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.38),
                             fontSize: 16,
@@ -200,6 +262,18 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
                       ],
                     ],
                   ),
+
+                  // MRP shown explicitly when there is no discount to strike through
+                  if (!_hasMrpDiscount && product.mrp != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'MRP ${formatRupees(product.mrp!)}',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.55),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
 
                   // SKU
                   if (product.sku != null && product.sku!.isNotEmpty) ...[
@@ -363,7 +437,8 @@ class _ProductDetailSheetState extends State<ProductDetailSheet> {
 // ─────────────────────────────────────────────────────────────────────────────
 class _ProductImage extends StatelessWidget {
   final String? imageUrl;
-  const _ProductImage({this.imageUrl});
+  final double height;
+  const _ProductImage({this.imageUrl, required this.height});
 
   @override
   Widget build(BuildContext context) {
@@ -373,7 +448,7 @@ class _ProductImage extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: SizedBox(
-        height: 180,
+        height: height,
         width: double.infinity,
         child: hasImage
             ? Image.network(
