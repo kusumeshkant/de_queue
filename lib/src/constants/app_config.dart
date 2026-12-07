@@ -10,27 +10,20 @@ class AppConfig {
   static const bool   isUat   = _flavor == 'uat';
   static const bool   isProd  = _flavor == 'prod';
 
-  // UAT backend provider — set via --dart-define=BACKEND_PROVIDER=vercel|render|azure
-  // vercel → Vercel DEV serverless (always warm, uses dq_dev)
-  // render → Render UAT (suspended)
-  // azure  → Azure UAT Container App (ca-dq-uat)
-  static const _backendProvider = String.fromEnvironment('BACKEND_PROVIDER', defaultValue: 'azure');
+  // Backend: one runtime on Render (WP-01).
+  //   prod     → api.dqstore.in (Render dq-backend-prod, dq_production)
+  //   uat, dev → Render dq-backend-uat (dq_uat). Dev never talks to production.
+  static const String prodGraphqlEndpoint = 'https://api.dqstore.in/graphql';
+  static const String uatGraphqlEndpoint  = 'https://dq-backend-uat.onrender.com/graphql';
 
-  // Explicit backend override for dev/uat builds — e.g. a local backend or a
-  // Vercel preview: --dart-define=GRAPHQL_ENDPOINT=http://localhost:4100/graphql
+  // Explicit backend override for dev/uat builds — e.g. a local backend:
+  // --dart-define=GRAPHQL_ENDPOINT=http://localhost:4000/graphql
   // IGNORED for the prod flavor, so a production build can never be pointed
   // anywhere but the production backend by accident.
   static const _endpointOverride = String.fromEnvironment('GRAPHQL_ENDPOINT');
 
-  static const String _defaultGraphqlEndpoint = _flavor == 'dev'
-      ? 'https://de-backend-iota.vercel.app/graphql'
-      : _flavor == 'uat'
-          ? (_backendProvider == 'vercel'
-              ? 'https://de-backend-iota.vercel.app/graphql'
-              : _backendProvider == 'render'
-                  ? 'https://dq-backend-uat.onrender.com/graphql'
-                  : 'https://ca-dq-uat.ashysea-f5376b70.centralindia.azurecontainerapps.io/graphql')
-          : 'https://de-backend-iota.vercel.app/graphql';
+  static const String _defaultGraphqlEndpoint =
+      _flavor == 'prod' ? prodGraphqlEndpoint : uatGraphqlEndpoint;
 
   static const String graphqlEndpoint =
       (_endpointOverride != '' && _flavor != 'prod') ? _endpointOverride : _defaultGraphqlEndpoint;
